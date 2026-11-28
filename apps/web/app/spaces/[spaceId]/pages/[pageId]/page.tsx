@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { Page, Space } from '@repo/shared'
+import { pageContentToPlainText } from '@repo/shared'
 import { api } from '@/lib/api'
 import { TipTapEditor } from '@/components/TipTapEditor'
 
@@ -19,11 +20,13 @@ const STATUS: Record<SaveState, { label: string; className: string }> = {
 }
 
 interface PageEditorPageProps {
-  params: { spaceId: string; pageId: string }
-  searchParams: { [key: string]: string | string[] | undefined }
+  params: Promise<{ spaceId: string; pageId: string }>
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>
 }
 
-export default function PageEditorPage({ params }: PageEditorPageProps) {
+export default async function PageEditorPage({ params }: PageEditorPageProps) {
+  const { spaceId, pageId } = await params
+
   const [page, setPage] = useState<Page | null>(null)
   const [space, setSpace] = useState<Space | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -80,21 +83,23 @@ export default function PageEditorPage({ params }: PageEditorPageProps) {
     setSave('saving')
     try {
       if (titleChanged) {
-        const updated = await api.updatePage(params.pageId, { title: nextTitle })
+        const updated = await api.updatePage(pageId, { title: nextTitle })
         savedTitleRef.current = updated.title
         setPage(updated)
       }
-      const result = await api.savePageContent(params.pageId, contentRef.current, overrideRevision ?? baseRevisionRef.current)
-      if (result.ok) {
+      const result = await api.savePageContent(pageId, contentRef.current, overrideRevision ?? baseRevisionRef.current)
+      if ('conflict' in result) {
+        if (!result.conflict) return
+        setConflictPage(result.conflict)
+        setSave('conflict')
+      } else if ('error' in result) {
+        setSave('error')
+      } else {
+        if (!result.page) return
         baseRevisionRef.current = result.page.revision
         setPage(result.page)
         setConflictPage(null)
         finishSave()
-      } else if ('conflict' in result) {
-        setConflictPage(result.conflict)
-        setSave('conflict')
-      } else {
-        setSave('error')
       }
     } catch {
       setSave('error')
@@ -134,7 +139,7 @@ export default function PageEditorPage({ params }: PageEditorPageProps) {
   }
 
   const reloadPage = () => {
-    api.getPage(params.pageId).then((fresh) => {
+    api.getPage(pageId).then((fresh) => {
       setPage(fresh)
       setTitle(fresh.title)
       titleRef.current = fresh.title
@@ -151,14 +156,14 @@ export default function PageEditorPage({ params }: PageEditorPageProps) {
     if (!page || deleting) return
     if (!window.confirm(`Delete "${page.title}" and its subpages? This cannot be undone.`)) return
     setDeleting(true)
-    api.deletePage(params.pageId).then(() => {
+    api.deletePage(pageId).then(() => {
       // navigate back handled by parent or redirect
     })
   }
 
   useEffect(() => {
     let cancelled = false
-    api.getPage(params.pageId).then((loaded) => {
+    api.getPage(pageId).then((loaded) => {
       if (cancelled) return
       setPage(loaded)
       setTitle(loaded.title)
@@ -169,18 +174,18 @@ export default function PageEditorPage({ params }: PageEditorPageProps) {
       baseRevisionRef.current = loaded.revision
     }).catch(() => setLoadError('Failed to load page.'))
     return () => { cancelled = true }
-  }, [params.pageId])
+  }, [pageId])
 
   useEffect(() => {
     const flush = () => {
       if (saveStateRef.current !== 'dirty') return
-      void fetch(`/api/pages/${params.pageId}`, {
+      void fetch(`/api/pages/${pageId}`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ title: titleRef.current.trim() }),
         keepalive: true,
       })
-      void fetch(`/api/pages/${params.pageId}/content`, {
+      void fetch(`/api/pages/${pageId}/content`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ content: contentRef.current, baseRevision: baseRevisionRef.current }),
@@ -189,7 +194,7 @@ export default function PageEditorPage({ params }: PageEditorPageProps) {
     }
     window.addEventListener('pagehide', flush)
     return () => window.removeEventListener('pagehide', flush)
-  }, [params.pageId])
+  }, [pageId])
 
   useEffect(() => {
     return () => {
@@ -204,7 +209,9 @@ export default function PageEditorPage({ params }: PageEditorPageProps) {
     window.history.back()
   }
 
-  const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0
+  const wordCount = pageContentToPlainText(content).trim()
+    ? pageContentToPlainText(content).trim().split(/\s+/).length
+    : 0
 
   return (
     <div className="flex h-full flex-col">

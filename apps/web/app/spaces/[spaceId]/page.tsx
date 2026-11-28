@@ -5,22 +5,27 @@ import Link from 'next/link'
 import type { SpacePage } from '@/lib/api'
 import { api } from '@/lib/api'
 
-export default function SpacePage({ params }: { params: { spaceId: string } }) {
+export default function SpacePage({ params }: { params: Promise<{ spaceId: string }> }) {
   const [pages, setPages] = useState<SpacePage[] | null>(null)
   const [spaceName, setSpaceName] = useState('')
 
   useEffect(() => {
-    api.listPages(params.spaceId).then((list) => {
-      setPages(list)
-      setSpaceName(list.length > 0 ? list[0].spaceName : 'Space')
-    }).catch(() => setSpaceName('Space'))
-  }, [params.spaceId])
+    const load = async () => {
+      const { spaceId } = await params
+      api.listPages(spaceId).then((list) => {
+        setPages(list)
+        setSpaceName(list.length > 0 ? list[0].spaceName : 'Space')
+      }).catch(() => setSpaceName('Space'))
+    }
+    load()
+  }, [params])
 
-  const createPage = () => {
+  const createPage = async () => {
+    const { spaceId } = await params
     const name = window.prompt('Page title')
     if (!name) return
-    api.createPage(params.spaceId, { title: name }).then(() => {
-      api.listPages(params.spaceId).then(setPages)
+    api.createPage(spaceId, { title: name }).then(() => {
+      api.listPages(spaceId).then(setPages)
     })
   }
 
